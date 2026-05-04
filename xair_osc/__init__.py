@@ -3,6 +3,7 @@ from .client import (
     XAirClient,
     XAIR_DEFAULT_PORT,
     X32_DEFAULT_PORT,
+    detect_broadcast_targets,
 )
 from .meters import MeterSubscriber
 from . import protocol
@@ -12,6 +13,7 @@ __all__ = [
     'MeterSubscriber',
     'XAIR_DEFAULT_PORT',
     'X32_DEFAULT_PORT',
+    'detect_broadcast_targets',
     'protocol',
 ]
-__version__ = '0.1.0'
+__version__ = '0.1.1'

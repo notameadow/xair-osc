@@ -6,6 +6,7 @@ Inbound packets dispatch to handlers registered by OSC address prefix.
 """
 import logging
 import socket
+import struct
 import threading
 import time
 from typing import Callable, Optional
@@ -20,7 +21,45 @@ XAIR_DEFAULT_PORT = 10024
 X32_DEFAULT_PORT = 10023
 DEFAULT_RENEW_INTERVAL_S = 5.0
 DEFAULT_DISCOVERY_INTERVAL_S = 10.0
-DEFAULT_BROADCAST_TARGETS = ('255.255.255.255',)
+
+
+def detect_broadcast_targets() -> tuple:
+    """Return broadcast addresses for all up IPv4 interfaces, plus the
+    limited broadcast 255.255.255.255.
+
+    Linux-only — uses the SIOCGIFBRDADDR ioctl. On other platforms
+    (macOS, Windows) or on failure, returns just ('255.255.255.255',).
+
+    Why this exists: on a multi-homed host (e.g. a Pi with eth0 on the
+    mixer/DMX subnet and wlan0 on a regular LAN), sending the limited
+    broadcast 255.255.255.255 alone routes only via the default-route
+    interface — it never reaches the other subnets. Sending to each
+    interface's directed broadcast covers all locally-connected
+    subnets, which is what /xinfo discovery needs to actually find the
+    mixer when it's on the non-default-route subnet.
+    """
+    targets = {'255.255.255.255'}
+    try:
+        import fcntl   # Linux-only
+        SIOCGIFBRDADDR = 0x8919
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            for _, name in socket.if_nameindex():
+                if name == 'lo':
+                    continue
+                try:
+                    ifreq = struct.pack('256s', name.encode()[:15])
+                    res = fcntl.ioctl(s.fileno(), SIOCGIFBRDADDR, ifreq)
+                    addr = socket.inet_ntoa(res[20:24])
+                    if addr not in ('0.0.0.0', '255.255.255.255'):
+                        targets.add(addr)
+                except OSError:
+                    continue
+        finally:
+            s.close()
+    except Exception:
+        pass
+    return tuple(sorted(targets))
 
 
 class XAirClient:
@@ -39,11 +78,13 @@ class XAirClient:
     def __init__(self,
                  host: Optional[str] = None,
                  port: int = XAIR_DEFAULT_PORT,
-                 broadcast_targets: tuple = DEFAULT_BROADCAST_TARGETS,
+                 broadcast_targets: Optional[tuple] = None,
                  renew_interval_s: float = DEFAULT_RENEW_INTERVAL_S,
                  discovery_interval_s: float = DEFAULT_DISCOVERY_INTERVAL_S):
         self.host = host
         self.port = port
+        if broadcast_targets is None:
+            broadcast_targets = detect_broadcast_targets()
         self.broadcast_targets = tuple(broadcast_targets)
         self._renew_interval = renew_interval_s
         self._discovery_interval = discovery_interval_s
@@ -125,7 +166,8 @@ class XAirClient:
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name='xair-osc')
         self._thread.start()
-        logger.info('XAirClient bound to local port %d', sock.getsockname()[1])
+        logger.info('XAirClient bound to local port %d, broadcast targets: %s',
+                    sock.getsockname()[1], list(self.broadcast_targets))
 
     def stop(self) -> None:
         self._stop = True
